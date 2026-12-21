@@ -124,6 +124,13 @@ static int messages(Flow *f, int n) {
                 int payload = length - 5;
                 if (f->hslen + (size_t)payload > WINDOW)
                     return -1;
+                if (!f->handshake) {
+                    f->handshake = malloc(WINDOW);
+                    if (!f->handshake) {
+                        stats_note("allocation_drops");
+                        return -2;
+                    }
+                }
                 memcpy(f->handshake + f->hslen, p + 5, (size_t)payload);
                 f->hslen += (size_t)payload;
                 while (f->hslen >= 4) {
@@ -136,7 +143,7 @@ static int messages(Flow *f, int n) {
                     unsigned char *record = malloc(hlen + 5);
                     if (!record) {
                         stats_note("allocation_drops");
-                        return -1;
+                        return -2;
                     }
                     record[0] = 22;
                     record[1] = 3;
@@ -169,7 +176,7 @@ static int messages(Flow *f, int n) {
 void stream_feed(const unsigned char *p, int n, const char *src, const char *dst, uint16_t sp,
                  uint16_t dp, uint32_t seq, unsigned flags) {
     int64_t now = security_time_us();
-    Flow *f = NULL, *slot = &flows[0];
+    Flow *f = NULL, *vacant = NULL, *syn_only = NULL, *oldest = NULL;
     uint32_t context = security_context_id();
     for (int i = 0; i < FLOWS; i++) {
         Flow *a = &flows[i];
@@ -181,8 +188,14 @@ void stream_feed(const unsigned char *p, int n, const char *src, const char *dst
         if (a->used && a->context == context && a->sport == sp && a->dport == dp &&
             !strcmp(a->src, src) && !strcmp(a->dst, dst))
             f = a;
-        if (!a->used || a->last < slot->last)
-            slot = a;
+        if (!a->used)
+            vacant = a;
+        else {
+            if (!oldest || a->last < oldest->last)
+                oldest = a;
+            if (!a->data && (!syn_only || a->last < syn_only->last))
+                syn_only = a;
+        }
     }
     if (flags & 4) {
         if (f)
@@ -193,24 +206,21 @@ void stream_feed(const unsigned char *p, int n, const char *src, const char *dst
      * retransmission of the same SYN must retain the current window. */
     if (f && (flags & 2) && (!f->saw_syn || f->syn_seq != seq)) {
         retire(f);
-        slot = f;
+        vacant = f;
         f = NULL;
     }
     if (!f) {
         if (n == 0 && !(flags & 2))
             return;
-        f = slot;
+        /* SYN-only traffic can reuse idle handshake slots, but cannot displace payload flows. */
+        f = vacant ? vacant : syn_only;
+        if (!f && n > 0)
+            f = oldest;
+        if (!f)
+            return;
         if (f->used) {
             stats_note("state_evictions");
             retire(f);
-        }
-        f->data = malloc(WINDOW);
-        f->present = calloc(WINDOW, 1);
-        f->handshake = malloc(WINDOW);
-        if (!f->data || !f->present || !f->handshake) {
-            retire(f);
-            stats_note("allocation_drops");
-            return;
         }
         f->used = 1;
         f->context = context;
@@ -238,6 +248,23 @@ void stream_feed(const unsigned char *p, int n, const char *src, const char *dst
         retire(f);
         return;
     }
+    if (n == 0) {
+        if ((flags & 1) && seq == f->next) {
+            if (f->hslen)
+                stats_note("incomplete");
+            retire(f);
+        }
+        return;
+    }
+    if (!f->data) {
+        f->data = malloc(WINDOW);
+        f->present = calloc(WINDOW, 1);
+        if (!f->data || !f->present) {
+            retire(f);
+            stats_note("allocation_drops");
+            return;
+        }
+    }
     for (int i = 0; i < n; i++) {
         int k = offset + i;
         if (f->present[k] && f->data[k] != p[i]) {
@@ -253,7 +280,8 @@ void stream_feed(const unsigned char *p, int n, const char *src, const char *dst
         contiguous++;
     int consumed = messages(f, contiguous);
     if (consumed < 0) {
-        stats_note("unsupported");
+        if (consumed == -1)
+            stats_note("unsupported");
         retire(f);
         return;
     }

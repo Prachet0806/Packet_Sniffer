@@ -111,9 +111,44 @@ int main(void) {
         security_dhcp(1, client, (uint32_t)(i + 100), 0, 0);
     }
     CHECK(security_alert_count() == alerts_before + 2);
+    char health[256];
+    CHECK(stats_health_json(health, sizeof(health)) > 0);
+    CHECK(!strstr(health, "\"pending_alerts\":0"));
+    CHECK(stats_save_json("missing-directory/stats.json") != 0);
+    CHECK(stats_health_json(health, sizeof(health)) > 0);
+    CHECK(!strstr(health, "\"pending_alerts\":0"));
+    CHECK(stats_save_json("roundtrip.json") == 0);
+    CHECK(stats_health_json(health, sizeof(health)) > 0);
+    CHECK(strstr(health, "\"pending_alerts\":0"));
+    for (int i = 0; i < 256; i++)
+        stats_queue_alert("2026-01-01T00:00:00Z", "test", "src", "dst", "detail");
+    CHECK(stats_health_json(health, sizeof(health)) > 0);
+    CHECK(strstr(health, "\"pending_alerts\":256"));
+    CHECK(strstr(health, "\"alert_drops\":0"));
+    CHECK(stats_save_json("roundtrip.json") == 0);
+    stats_queue_alert("2026-01-01T00:00:01Z", "test", "src", "dst", "later");
+    CHECK(stats_health_json(health, sizeof(health)) > 0);
+    CHECK(strstr(health, "\"pending_alerts\":1"));
+    CHECK(strstr(health, "\"alert_drops\":0"));
+    stream_cleanup();
+    security_set_context(2000000000, 1);
+    stats_snapshot(&snap);
+    stream_feed(request, 10, "active", "server", 1234, 80, 100, 16);
+    for (int i = 0; i < 128; i++) {
+        security_set_context(2000000001 + i, 1);
+        stream_feed(NULL, 0, "flood", "server", (uint16_t)(20000 + i), 80, 1, 2);
+    }
+    stream_feed(request + 10, (int)sizeof(request) - 11, "active", "server", 1234, 80, 110,
+                16);
+    stats_snapshot(&loaded);
+    CHECK(loaded.http == snap.http + 1);
     stream_cleanup();
     CHECK(stats_cleanup() == 0);
     security_cleanup();
+    CHECK(stats_init(NULL) == 0);
+    CHECK(stats_health_json(health, sizeof(health)) > 0);
+    CHECK(strstr(health, "\"pending_alerts\":0"));
+    CHECK(stats_cleanup() == 0);
     log_cleanup();
     puts("REGRESSION_OK");
     return 0;

@@ -1,6 +1,28 @@
 # Packet Sniffer and Protocol Analyzer
 
-A C11 packet-capture pipeline for libpcap/Npcap with bounded queues, protocol observations, cumulative JSON statistics, optional PostgreSQL interval storage, a local HTTP API, and Grafana provisioning.
+*Packet_Sniffer*
+
+A C11 packet analyzer built to **never overstate what it saw**. It parses supported Ethernet/VLAN/SLL/raw-IP traffic through TCP, HTTP, DNS, and TLS with bounded queues and records what it drops, rejects, or cannot decode.
+
+```mermaid
+flowchart LR
+  P[Capture or pcap replay] --> Q[Bounded queue]
+  Q --> D[Link and protocol decoders]
+  D --> A[Alerts and interval statistics]
+  Q --> L[Drop counters]
+  D --> L
+  A --> S[JSON or immutable DB deltas]
+```
+
+**What's different**
+
+- **Loss is a metric.** Queue and allocation drops, parser rejections, recording errors, evictions, and alert saturation are separate counters. Unsupported link types are counted.
+- **Restart-safe totals.** Database inserts are immutable interval deltas with stable identities, so uncertain-commit retries can be idempotent. Corrupt state fails startup rather than silently resetting.
+- **Deterministic replay.** Alert windows use original capture time in UTC, so replay speed does not alter event timing.
+
+**Evidence:** Parser fuzzers, stress and regression tests, PostgreSQL and Docker integration, benchmark commands, a pcap corpus, sanitizer builds, and CI.
+
+**Not claimed:** Lossless capture, IP reassembly, HTTP/2 parsing, or decryption.
 
 ## Build and verify
 
@@ -21,6 +43,8 @@ cmake -S . -B build-asan -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Debug -DSNI
 cmake --build build-asan
 ctest --test-dir build-asan --output-on-failure
 ```
+
+Replay benchmark (`python tests/benchmark.py build/benchmark/Release/sniffer.exe 100000`): a local Windows Release, JSON-only run processed **100,000 packets in 0.652 seconds (153,322 packets/s)** with **0 queue drops** and **100,000 analyzed packets**. The repeated sequence numbers exercise retransmission deduplication; timing includes startup and durable shutdown. This measures offline replay, not live capture capacity. Results vary by machine and build.
 
 ## Capture and replay
 

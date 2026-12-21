@@ -285,9 +285,10 @@ static int checkpoint(const char *path) {
     p += (size_t)n;
     return atomic_replace(path, b, p);
 }
+static int json_only_flush(const char *path);
 int stats_save_json(const char *path) {
     mutex_lock(&io_cs);
-    int r = checkpoint(path);
+    int r = conninfo[0] ? checkpoint(path) : json_only_flush(path);
     mutex_unlock(&io_cs);
     return r;
 }
@@ -404,6 +405,18 @@ static int alert_save(void) {
     }
     unlock();
     return atomic_replace(alert_path, b, p);
+}
+static int json_only_flush(const char *path) {
+    lock();
+    int count = alert_count;
+    unlock();
+    if (checkpoint(path) || atomic_replace(alert_path, "", 0))
+        return -1;
+    lock();
+    memmove(alerts, alerts + count, (size_t)(alert_count - count) * sizeof(*alerts));
+    alert_count -= count;
+    unlock();
+    return 0;
 }
 static int alert_load(void) {
     FILE *f = fopen(alert_path, "rb");
@@ -548,7 +561,7 @@ void *stats_batch_thread(void *unused) {
         mutex_lock(&io_cs);
         if (conninfo[0])
             stats_save_postgres(NULL);
-        else if (checkpoint(snapshot_path) || alert_save())
+        else if (json_only_flush(snapshot_path))
             flag_set(&failed, 1);
         mutex_unlock(&io_cs);
         next = monotonic_ms() + (unsigned)batch_ms;
@@ -559,7 +572,8 @@ void *stats_batch_thread(void *unused) {
         if (flag_get(&healthy) && !has_pending)
             stats_save_postgres(NULL);
     }
-    if (checkpoint(snapshot_path) || alert_save())
+    if (conninfo[0] ? (checkpoint(snapshot_path) || alert_save())
+                    : json_only_flush(snapshot_path))
         flag_set(&failed, 1);
     db_disconnect();
     mutex_unlock(&io_cs);
