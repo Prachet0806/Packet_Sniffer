@@ -7,7 +7,7 @@
 CRITICAL_SECTION log_cs;
 #else
 pthread_mutex_t log_cs;
-#include <fcntl.h>
+#include <errno.h>
 #include <unistd.h>
 #endif
 volatile int current_log_level_int = LOG_INFO;
@@ -18,12 +18,17 @@ static struct {
 } messages[LOG_QUEUE];
 static int ready, head, count;
 static uint64_t dropped;
-static atomic_flag_t stopping, discard;
+static atomic_flag_t stopping, discard, finished, wait_full;
 static thread_t writer;
 static void emit(int channel, const char *text) {
     if (!ready)
         return;
     mutex_lock(&log_cs);
+    while (count == LOG_QUEUE && flag_get(&wait_full)) {
+        mutex_unlock(&log_cs);
+        sleep_ms(1);
+        mutex_lock(&log_cs);
+    }
     if (count == LOG_QUEUE) {
         dropped++;
         mutex_unlock(&log_cs);
@@ -74,6 +79,8 @@ static void *output_worker(void *ignored) {
         int fd = channel ? STDERR_FILENO : STDOUT_FILENO;
         while (p < n) {
             ssize_t w = write(fd, text + p, n - p);
+            if (w < 0 && errno == EINTR)
+                continue;
             if (w <= 0) {
                 mutex_lock(&log_cs);
                 dropped++;
@@ -84,8 +91,10 @@ static void *output_worker(void *ignored) {
         }
 #endif
     }
+    flag_set(&finished, 1);
     return 0;
 }
+void log_wait_when_full(int wait) { flag_set(&wait_full, wait); }
 void log_init(void) {
     if (ready)
         return;
@@ -94,11 +103,9 @@ void log_init(void) {
     dropped = 0;
     flag_set(&stopping, 0);
     flag_set(&discard, 0);
+    flag_set(&finished, 0);
+    flag_set(&wait_full, 0);
 #ifndef _WIN32
-    int fd = STDOUT_FILENO;
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-    fd = STDERR_FILENO;
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = SIG_IGN;
@@ -126,18 +133,16 @@ void log_cleanup(void) {
     WaitForSingleObject(writer, INFINITE);
     CloseHandle(writer);
 #else
+    for (int i = 0; i < 400 && !flag_get(&finished); i++)
+        sleep_ms(5);
+    /* Stalled output: write() is a cancellation point and never holds the lock. */
+    pthread_cancel(writer);
     pthread_join(writer, NULL);
 #endif
     ready = 0;
     mutex_destroy(&log_cs);
-}
-uint64_t log_dropped(void) {
-    if (!ready)
-        return dropped;
-    mutex_lock(&log_cs);
-    uint64_t n = dropped;
-    mutex_unlock(&log_cs);
-    return n;
+    if (dropped)
+        fprintf(stderr, "[WARN] %llu log lines dropped\n", (unsigned long long)dropped);
 }
 void sanitize_printable(char *s, unsigned long size) {
     if (!s)

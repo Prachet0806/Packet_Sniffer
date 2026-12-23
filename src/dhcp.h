@@ -70,23 +70,6 @@ typedef struct {
 } __attribute__((packed)) dhcp_header_t;
 #endif
 
-// DHCP option structure
-#ifdef _MSC_VER
-#pragma pack(push, 1)
-typedef struct {
-    uint8_t code;
-    uint8_t len;
-    uint8_t data[1];
-} dhcp_option_t;
-#pragma pack(pop)
-#else
-typedef struct {
-    uint8_t code;
-    uint8_t len;
-    uint8_t data[];
-} __attribute__((packed)) dhcp_option_t;
-#endif
-
 // DHCPv6 ports
 #define DHCPV6_SERVER_PORT 547
 #define DHCPV6_CLIENT_PORT 546

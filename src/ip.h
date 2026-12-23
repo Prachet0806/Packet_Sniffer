@@ -44,33 +44,7 @@ typedef struct {
     struct in6_addr dst;
 } ipv6_header_t;
 
-// IPv6 extension headers
-typedef struct {
-    u_char next_header;
-    u_char hdr_ext_len;
-} ipv6_ext_header_t;
-
-// Hop-by-Hop Options
-typedef struct {
-    u_char next_header;
-    u_char hdr_ext_len;
-} ipv6_hop_by_hop_t;
-
-// Destination Options
-typedef struct {
-    u_char next_header;
-    u_char hdr_ext_len;
-} ipv6_dest_options_t;
-
-// Routing
-typedef struct {
-    u_char next_header;
-    u_char hdr_ext_len;
-    u_char routing_type;
-    u_char segments_left;
-} ipv6_routing_t;
-
-// Fragment
+// IPv6 fragment extension header
 typedef struct {
     u_char next_header;
     u_char reserved;

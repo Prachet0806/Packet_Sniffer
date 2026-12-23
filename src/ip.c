@@ -60,6 +60,7 @@ static int parse_ipv6_extensions(const u_char **payload_ptr, int *payload_size_p
         return next_header;
     }
     if (next_header == 50 || next_header == 51) {
+        stats_note("unsupported");
         LOG_DEBUG_SIMPLE("-> %s (encrypted, no transport parse)\n",
                          next_header == 50 ? "ESP" : "AH");
         return -1;
@@ -73,6 +74,7 @@ static int parse_ipv6_extensions(const u_char **payload_ptr, int *payload_size_p
             return next_header;
         }
         if (next_header == 50 || next_header == 51) {
+            stats_note("unsupported");
             LOG_DEBUG_SIMPLE("-> %s, stop\n", next_header == 50 ? "ESP" : "AH");
             return -1;
         }
@@ -134,7 +136,9 @@ static int parse_ipv6_extensions(const u_char **payload_ptr, int *payload_size_p
             break;
         }
         default: {
-            // Unknown: do NOT guess length; stop to avoid misparse
+            // Unknown: do NOT guess length; stop to avoid misparse (59 = no next header)
+            if (next_header != 59)
+                stats_note("unsupported");
             LOG_DEBUG_SIMPLE("-> Unknown ext 0x%02X, stop\n", next_header);
             return -1;
         }
@@ -156,6 +160,8 @@ static int parse_ipv6_extensions(const u_char **payload_ptr, int *payload_size_p
         *payload_size_ptr = remaining;
         return next_header;
     }
+    if (next_header != 59)
+        stats_note("malformed");
     LOG_DEBUG_SIMPLE("-> End/too many headers\n");
     return -1;
 }
@@ -177,6 +183,9 @@ void parse_ipv4(const u_char *data, int size) {
         return;
     }
     int total_len = ntohs(ip.total_length);
+    /* Segmentation offload hands capture large TCP packets before the length is filled in. */
+    if (total_len == 0 && ip.protocol == 6)
+        total_len = size;
 
     if (ihl < 20 || ihl > size) {
         stats_note("malformed");
@@ -230,6 +239,7 @@ void parse_ipv4(const u_char *data, int size) {
         parse_udp(payload, payload_size, src, dst);
         break;
     default:
+        stats_note("unsupported");
         LOG_DEBUG_SIMPLE("IPv4: Unsupported protocol %u\n", ip.protocol);
         break;
     }
@@ -253,10 +263,11 @@ void parse_ipv6(const u_char *data, int size) {
 
     int payload_len = ntohs(ip6.payload_len);
     if (payload_len == 0) {
-        if (size > 40) {
+        if (size > 40 && ip6.next_header != 6) {
             stats_note("unsupported");
             return;
         }
+        payload_len = size - 40; /* TCP segmentation offload, as for IPv4 */
     } else if (payload_len + (int)sizeof(ipv6_header_t) > size) {
         LOG_DEBUG_SIMPLE("IPv6: payload_len %d exceeds captured %d; clamping\n", payload_len,
                          size - (int)sizeof(ipv6_header_t));

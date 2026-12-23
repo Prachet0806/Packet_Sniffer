@@ -39,7 +39,7 @@ typedef struct {
     char id[160], session[96], sensor[128], time[40], type[32], src[64], dst[64], detail[192];
 } StoredAlert;
 static StoredAlert alerts[ALERT_MAX];
-static int alert_count;
+static int alert_count, held_alerts; /* held: loaded from an earlier database session */
 static int64_t wall_us(void) {
 #ifdef _WIN32
     FILETIME f;
@@ -410,11 +410,12 @@ static int json_only_flush(const char *path) {
     lock();
     int count = alert_count;
     unlock();
-    if (checkpoint(path) || atomic_replace(alert_path, "", 0))
+    if (checkpoint(path))
         return -1;
+    /* Undelivered alerts from a database session stay in memory and in their journal. */
     lock();
-    memmove(alerts, alerts + count, (size_t)(alert_count - count) * sizeof(*alerts));
-    alert_count -= count;
+    memmove(alerts + held_alerts, alerts + count, (size_t)(alert_count - count) * sizeof(*alerts));
+    alert_count -= count - held_alerts;
     unlock();
     return 0;
 }
@@ -516,7 +517,9 @@ int stats_save_postgres(const char *ignored) {
         return -1;
     }
     has_pending = 0;
-    interval_start = pending_end;
+    /* A batch recovered from an earlier session must not stretch this one over the downtime. */
+    if (!strcmp(pending_session, session))
+        interval_start = pending_end;
     for (;;) {
         StoredAlert a;
         lock();
@@ -539,6 +542,16 @@ int stats_save_postgres(const char *ignored) {
         flag_set(&failed, 1);
     return 0;
 }
+static void expire_rows(void) {
+    long days;
+    if (!flag_get(&healthy) || env_integer("SNIFFER_RETENTION_DAYS", 0, 0, 36500, &days) ||
+        !db_retention(sensor, days))
+        return;
+    LOG_WARN_MSG("Retention cleanup failed; retrying after the next flush\n");
+    /* Reconnect: a timed-out query drops the connection, a missing privilege is not an outage. */
+    if (db_connect(conninfo))
+        flag_set(&healthy, 0);
+}
 #ifdef _WIN32
 DWORD WINAPI stats_batch_thread(LPVOID unused) {
 #else
@@ -549,9 +562,7 @@ void *stats_batch_thread(void *unused) {
     if (conninfo[0]) {
         if (!db_connect(conninfo) && !db_ensure_schema()) {
             flag_set(&healthy, 1);
-            long days;
-            if (!env_integer("SNIFFER_RETENTION_DAYS", 0, 0, 36500, &days) && days)
-                db_retention(sensor, days);
+            expire_rows();
         }
     }
     while (!flag_get(&stop_flag)) {
@@ -559,9 +570,10 @@ void *stats_batch_thread(void *unused) {
         if (monotonic_ms() < next)
             continue;
         mutex_lock(&io_cs);
-        if (conninfo[0])
+        if (conninfo[0]) {
             stats_save_postgres(NULL);
-        else if (json_only_flush(snapshot_path))
+            expire_rows();
+        } else if (json_only_flush(snapshot_path))
             flag_set(&failed, 1);
         mutex_unlock(&io_cs);
         next = monotonic_ms() + (unsigned)batch_ms;
@@ -636,7 +648,7 @@ int stats_init(const char *info) {
     flag_set(&stop_flag, 0);
     flag_set(&healthy, 0);
     flag_set(&failed, 0);
-    alert_count = 0;
+    alert_count = held_alerts = 0;
     has_pending = 0;
     sequence = 0;
     capture_begin = capture_end = 0;
@@ -654,6 +666,7 @@ int stats_init(const char *info) {
         stats_cleanup();
         return -1;
     }
+    held_alerts = alert_count;
 #ifdef _WIN32
     worker = CreateThread(NULL, 0, stats_batch_thread, NULL, 0, NULL);
     if (!worker) {

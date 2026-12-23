@@ -8,15 +8,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#define FLOWS 64
+#include <limits.h>
+/* shortcut: every packet scans all flows, use a hash table before raising this much further. */
+#define FLOWS 256
 #define WINDOW 65536
 /* Analysis-thread-owned directional windows. First observed overlaps win; conflicting overlap
  * retires the flow. */
 typedef struct {
-    int used, kind, saw_syn;
+    int used, kind, saw_syn, encrypted, skipping;
+    int ready, scanned; /* contiguous bytes held; bytes already searched for a header end */
     char src[64], dst[64];
     uint16_t sport, dport;
-    uint32_t next, context, syn_seq;
+    uint32_t next, context, syn_seq, body;
     int64_t last;
     unsigned char *data, *present, *handshake;
     size_t hslen;
@@ -32,14 +35,22 @@ void stream_cleanup(void) {
     for (int i = 0; i < FLOWS; i++)
         retire(&flows[i]);
 }
-static int find_header(const unsigned char *p, int n) {
-    for (int i = 0; i + 4 <= n; i++)
+static int find_header(const unsigned char *p, int n, int scanned) {
+    for (int i = scanned > 3 ? scanned - 3 : 0; i + 4 <= n; i++)
         if (!memcmp(p + i, "\r\n\r\n", 4))
             return i + 4;
     return 0;
 }
-static int http_length(const unsigned char *p, int n, int header) {
-    int content = 0, seen = 0;
+static int http_length(const unsigned char *p, int header) {
+    int content = 0, seen = 0, response = !memcmp(p, "HTTP/", 5);
+    if (response) {
+        if (header < 12)
+            return -1;
+        int status = (p[9] - '0') * 100 + (p[10] - '0') * 10 + p[11] - '0';
+        /* These never carry a body, even when Content-Length describes one. */
+        if (status < 200 || status == 204 || status == 304)
+            return header;
+    }
     for (int i = 0; i < header;) {
         int e = i;
         while (e + 1 < header && !(p[e] == '\r' && p[e + 1] == '\n'))
@@ -52,14 +63,14 @@ static int http_length(const unsigned char *p, int n, int header) {
                 j++;
             int value = 0, digits = 0;
             while (j < e && p[j] >= '0' && p[j] <= '9') {
-                if (value > WINDOW / 10)
+                if (value > (INT_MAX - 2 * WINDOW - 9) / 10)
                     return -1;
                 value = value * 10 + p[j++] - '0';
                 digits++;
             }
             while (j < e && (p[j] == ' ' || p[j] == '\t'))
                 j++;
-            if (!digits || j != e || value > WINDOW - header)
+            if (!digits || j != e)
                 return -1;
             content = value;
         }
@@ -68,13 +79,8 @@ static int http_length(const unsigned char *p, int n, int header) {
         i = e + 2;
     }
     /* Close-delimited HTTP responses cannot be split into messages safely. */
-    if (n >= 5 && !memcmp(p, "HTTP/", 5) && !seen) {
-        if (n < 12)
-            return -1;
-        int status = (p[9] - '0') * 100 + (p[10] - '0') * 10 + p[11] - '0';
-        if (!(status < 200 || status == 204 || status == 304))
-            return -1;
-    }
+    if (response && !seen)
+        return -1;
     return header + content;
 }
 static int messages(Flow *f, int n) {
@@ -110,7 +116,6 @@ static int messages(Flow *f, int n) {
             if (length > remain)
                 break;
             security_set_peer(f->src, f->dst);
-            security_dns_query(f->src, f->dst, p + 2, length - 2);
             parse_dns(p + 2, length - 2);
         } else if (f->kind == 2) {
             if (remain < 5)
@@ -120,7 +125,9 @@ static int messages(Flow *f, int n) {
                 return -1;
             if (length > remain)
                 break;
-            if (p[0] == 22) {
+            if (p[0] == 20)
+                f->encrypted = 1; /* later handshake records are ciphertext */
+            if (p[0] == 22 && !f->encrypted) {
                 int payload = length - 5;
                 if (f->hslen + (size_t)payload > WINDOW)
                     return -1;
@@ -159,17 +166,28 @@ static int messages(Flow *f, int n) {
             } else
                 parse_https(p, length, f->src, f->dst, f->sport, f->dport);
         } else {
-            int header = find_header(p, remain);
-            if (!header)
+            int header = find_header(p, remain, f->scanned);
+            if (!header) {
+                f->scanned = remain;
                 break;
-            length = http_length(p, remain, header);
+            }
+            length = http_length(p, header);
             if (length < 0)
                 return -1;
+            if (length > WINDOW) {
+                /* Too large to buffer: resume at the message that follows the body. */
+                stats_note("unsupported");
+                f->body = f->next + (uint32_t)(used + header);
+                f->skipping = 1;
+                f->scanned = 0;
+                return used + length;
+            }
             if (length > remain)
                 break;
             parse_http(p, length, f->src, f->dst, f->sport, f->dport);
         }
         used += length;
+        f->scanned = 0;
     }
     return used;
 }
@@ -212,12 +230,16 @@ void stream_feed(const unsigned char *p, int n, const char *src, const char *dst
     if (!f) {
         if (n == 0 && !(flags & 2))
             return;
-        /* SYN-only traffic can reuse idle handshake slots, but cannot displace payload flows. */
+        /* SYN-only traffic can reuse idle handshake slots, but cannot displace payload flows.
+         * Payload displaces only a flow idle for 10s: evicting live flows loses all of them. */
         f = vacant ? vacant : syn_only;
-        if (!f && n > 0)
+        if (!f && n > 0 && now - oldest->last > 10000000)
             f = oldest;
-        if (!f)
+        if (!f) {
+            if (n > 0)
+                stats_note("incomplete");
             return;
+        }
         if (f->used) {
             stats_note("state_evictions");
             retire(f);
@@ -235,10 +257,22 @@ void stream_feed(const unsigned char *p, int n, const char *src, const char *dst
     f->last = now;
     seq += ((flags & 2) ? 1 : 0);
     int32_t offset = (int32_t)(seq - f->next);
+    if (f->skipping && seq == f->body && n >= 5 && !memcmp(p, "HTTP/", 5)) {
+        /* The skipped body was never sent (reply to HEAD); this is the next message. */
+        f->next = seq;
+        f->skipping = 0;
+        offset = 0;
+    }
     if (offset < 0) {
         uint32_t skip = (uint32_t)(-(int64_t)offset);
-        if (skip >= (uint32_t)n)
+        if (skip >= (uint32_t)n) {
+            if (flags & 1) {
+                if (skip > (uint32_t)n)
+                    stats_note("incomplete");
+                retire(f);
+            }
             return;
+        }
         p += skip;
         n -= (int)skip;
         offset = 0;
@@ -275,22 +309,25 @@ void stream_feed(const unsigned char *p, int n, const char *src, const char *dst
         f->data[k] = p[i];
         f->present[k] = 1;
     }
-    int contiguous = 0;
-    while (contiguous < WINDOW && f->present[contiguous])
-        contiguous++;
-    int consumed = messages(f, contiguous);
+    while (f->ready < WINDOW && f->present[f->ready])
+        f->ready++;
+    int consumed = messages(f, f->ready);
     if (consumed < 0) {
         if (consumed == -1)
             stats_note("unsupported");
         retire(f);
         return;
     }
-    if (consumed) {
+    if (consumed >= WINDOW) {
+        memset(f->present, 0, WINDOW);
+        f->ready = 0;
+    } else if (consumed) {
         memmove(f->data, f->data + consumed, (size_t)(WINDOW - consumed));
         memmove(f->present, f->present + consumed, (size_t)(WINDOW - consumed));
         memset(f->present + WINDOW - consumed, 0, (size_t)consumed);
-        f->next += (uint32_t)consumed;
+        f->ready -= consumed;
     }
+    f->next += (uint32_t)consumed;
     if ((flags & 1) && seq + (uint32_t)n == f->next) {
         if (f->hslen)
             stats_note("incomplete");

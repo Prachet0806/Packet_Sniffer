@@ -64,7 +64,10 @@ with tempfile.TemporaryDirectory(prefix='sniffer-tests-') as temp:
         occupied=temp/'occupied';occupied.mkdir();e=env.copy();e['SNIFFER_STATE_DIR']=str(occupied)
         result=subprocess.run([fixture],cwd=occupied,env=e,capture_output=True,text=True,timeout=5);assert result.returncode!=0
         stalled.close();out,err=proc.communicate(timeout=12);assert proc.returncode==0 and 'API_DOWN' in out,(out,err)
-        checks+=7
+        # Closed API connections must not block the port of a restarted process.
+        proc=subprocess.Popen([fixture],cwd=d,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        assert proc.stdout.readline().strip()=='API_UP'
+        checks+=8
     finally:
         if proc.poll() is None:proc.kill();proc.wait()
 print('INTEGRATION_OK',checks,'checks')

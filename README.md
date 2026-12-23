@@ -61,7 +61,7 @@ Replay benchmark (`python tests/benchmark.py build/benchmark/Release/sniffer.exe
 
 Capture requires appropriate operating-system privileges. An invalid filter, missing input, ambiguous interface, or recording-open failure exits nonzero. SIGINT/SIGTERM/Ctrl+C request orderly shutdown. A live loop polls pcap nonblocking so idle traffic does not prevent command handling or shutdown.
 
-Fragmented IPv4/IPv6 packets are counted at the network layer and marked incomplete; there is no IP fragment reassembly. Supported links: Ethernet/VLAN (up to eight tags), NULL/LOOP, SLL, genuine SLL2, and raw IP. Unsupported links are explicitly counted, never guessed as Ethernet.
+Fragmented IPv4/IPv6 packets are counted at the network layer and marked incomplete; there is no IP fragment reassembly. Supported links: Ethernet/VLAN (up to eight tags), NULL/LOOP, SLL, genuine SLL2, and raw IP. Unsupported links, network protocols and Ethernet types (including routine ones such as LLDP or IGMP) are explicitly counted, never guessed.
 
 ## Configuration
 
@@ -79,9 +79,9 @@ Precedence: CLI, process environment, `.env`, defaults. `--no-env` disables load
 | `SNIFFER_QUEUE_BYTES` | 64 MiB; accepted range 256 KiB–1 GiB |
 | `STATS_FLUSH_MS` | 60000; accepted range 1000–3600000 |
 | `LOG_LEVEL` / `--log-level` | 0 error, 1 warning, 2 info, 3 packet detail |
-| `SNIFFER_SYN_THRESHOLD` | 20 distinct destination/port pairs per source in 60 seconds |
+| `SNIFFER_SYN_THRESHOLD` | 100 distinct destination/port pairs per source in 60 seconds; accepted range 2–256 |
 | `SNIFFER_DHCP_THRESHOLD` | 32 distinct client transactions in 10 seconds |
-| `SNIFFER_RETENTION_DAYS` | 0 disables cleanup; positive values delete expired v2 rows for this sensor |
+| `SNIFFER_RETENTION_DAYS` | 0 disables cleanup; positive values delete expired v2 rows for this sensor, up to 5000 per table after each flush |
 
 Connection precedence: `AWS_RDS_CONNINFO`, `DATABASE_URL`, `POSTGRES_CONNINFO`, then libpq `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`/`PGPASSWORD`. Prefer PG variables for passwords containing spaces or quotes. `--no-db` overrides all connections. `--db-required` fails startup when PostgreSQL is unavailable; ordinary operation retains pending writes locally and reports degraded health.
 
@@ -103,17 +103,17 @@ Pending alert storage is bounded to 256 entries; overflow increments `alert_drop
 
 ## Protocol and detection scope
 
-TCP analysis has 64 directional flows with 64 KiB data windows plus bounded presence/handshake buffers. It handles TCP segmentation, observed-SYN out-of-order delivery, retransmission deduplication, and TLS handshakes across records. Conflicting buffered overlaps retire the flow. Midstream capture cannot reconstruct data preceding the first observed segment. Flow state expires after 120 capture-time seconds.
+TCP analysis has 256 directional flows with 64 KiB data windows plus bounded presence/handshake buffers. It handles TCP segmentation, observed-SYN out-of-order delivery, retransmission deduplication, and TLS handshakes across records. Conflicting buffered overlaps retire the flow. When the table is full, only a flow idle for ten seconds is replaced; packets of untracked flows count as incomplete. Midstream capture cannot reconstruct data preceding the first observed segment. Flow state expires after 120 capture-time seconds.
 
-HTTP requires complete headers and Content-Length-delimited bodies (or explicitly bodyless responses). Chunked/close-delimited response bodies and HTTP/2 are unsupported and counted accordingly. DNS-over-TCP supports multiple framed messages. DNS authorities/additionals are not fully decoded. TLS analysis does not decrypt application data or ECH. DHCPv6 provides message/relay classification rather than full option decoding.
+HTTP requires complete headers and Content-Length-delimited bodies (or explicitly bodyless responses). Chunked/close-delimited response bodies and HTTP/2 are unsupported and counted accordingly. Bodies over 64 KiB are counted as unsupported and skipped; analysis resumes at the next message. DNS-over-TCP supports multiple framed messages. DNS authorities/additionals are not fully decoded. TLS analysis does not decrypt application data or ECH. DHCPv6 provides message/relay classification rather than full option decoding.
 
-Security rules are heuristics: distinct-target SYN bursts, long high-entropy DNS labels, recent ARP mapping conflicts scoped by network/VLAN, deduplicated DHCP transaction bursts, and unusually long SNI. Gratuitous ARP alone and large DNS messages alone do not imply attacks. Alert timestamps/windows use original capture time in UTC; replay speed does not change the event clock. Nonmonotonic timestamps reset applicable windows. Confidence remains heuristic; thresholds require calibration for the monitored network.
+Security rules are heuristics: distinct-target SYN bursts, long high-entropy DNS labels (one alert per source per minute), recent ARP mapping conflicts scoped by network/VLAN, deduplicated DHCP transaction bursts, and unusually long SNI. Gratuitous ARP alone and large DNS messages alone do not imply attacks. Alert timestamps/windows use original capture time in UTC; replay speed does not change the event clock. Nonmonotonic timestamps reset applicable windows. Confidence remains heuristic; thresholds require calibration for the monitored network.
 
 ## HTTP API
 
 Opt-in with `--api-port 8080 --api-token TOKEN`; default bind is `127.0.0.1`. Set `SNIFFER_API_CONTROL_TOKEN` to require a separate credential for filter updates. With a single token, that token grants both reading and control. For remote access, deploy an authenticated TLS proxy and keep the sniffer bound locally.
 
-- `GET /health`: capture lifecycle/backlog and persistence health; liveness is distinct from capture readiness.
+- `GET /health`: capture lifecycle/backlog, packets dropped by the operating system (`kernel_drops`) and persistence health; liveness is distinct from capture readiness.
 - `GET /stats`: cumulative schema-v2 snapshot.
 - `GET /alerts?offset=0&limit=32`: recent in-memory alerts, oldest first; limits 1–32, offsets 0–128. Database retains durable history.
 - `POST /filter` with `{"bpf":"tcp and (port 80 or port 443)"}`: capture-owned command, forbidden during replay.

@@ -65,7 +65,7 @@ int main(void) {
     for (int i = 0; i < 40; i++)
         security_tcp_syn("1.1.1.1", "2.2.2.2", 123, 80, 2);
     CHECK(security_alert_count() == 0);
-    for (int i = 0; i < 20; i++)
+    for (int i = 0; i < 100; i++)
         security_tcp_syn("1.1.1.1", "2.2.2.2", 123, (uint16_t)(100 + i), 2);
     CHECK(security_alert_count() == 1);
     security_arp(2, "1.1.1.1", "aa", "1.1.1.1");
@@ -134,7 +134,7 @@ int main(void) {
     security_set_context(2000000000, 1);
     stats_snapshot(&snap);
     stream_feed(request, 10, "active", "server", 1234, 80, 100, 16);
-    for (int i = 0; i < 128; i++) {
+    for (int i = 0; i < 300; i++) {
         security_set_context(2000000001 + i, 1);
         stream_feed(NULL, 0, "flood", "server", (uint16_t)(20000 + i), 80, 1, 2);
     }

@@ -87,6 +87,7 @@ void parse_ethernet(const u_char *data, int size) {
         parse_arp(payload, payload_size);
         break;
     default:
+        stats_note("unsupported");
         LOG_DEBUG_SIMPLE("Ethernet: Unsupported type 0x%04X\n", eth_type);
         break;
     }

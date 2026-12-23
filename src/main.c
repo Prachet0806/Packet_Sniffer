@@ -13,11 +13,11 @@
 #include <string.h>
 
 static void usage(const char *prog) {
-    printf("Usage: %s [--iface N|NAME] [--filter BPF] [--verbose] [--quiet] [--no-db]\n", prog);
+    printf("Usage: %s [--iface N|NAME] [--filter BPF] [--quiet] [--no-db]\n", prog);
     printf("       [--log-level 0-3] [--snaplen N] [--no-promisc] [--timeout-ms N] [--write "
            "file.pcap]\n");
     printf("       [--read file.pcap] [--api-port PORT] [--api-bind ADDR] [--api-token TOKEN]\n");
-    printf("Env: SNIFFER_IFACE, SNIFFER_FILTER, SNIFFER_VERBOSE=1, SNIFFER_SNAPLEN,\n");
+    printf("Env: SNIFFER_IFACE, SNIFFER_FILTER, SNIFFER_SNAPLEN,\n");
     printf("     SNIFFER_PROMISC=0, SNIFFER_TIMEOUT_MS, SNIFFER_WRITE, SNIFFER_READ,\n");
     printf("     SNIFFER_API_PORT, SNIFFER_API_BIND, SNIFFER_API_TOKEN, DATABASE_URL,\n");
     printf("     POSTGRES_CONNINFO, AWS_RDS_CONNINFO, LOG_LEVEL=0-3\n");
@@ -177,8 +177,6 @@ int main(int argc, char **argv) {
             set_env("SNIFFER_IFACE", argv[++i]);
         } else if ((strcmp(argv[i], "--filter") == 0) && i + 1 < argc) {
             set_env("SNIFFER_FILTER", argv[++i]);
-        } else if (strcmp(argv[i], "--verbose") == 0) {
-            set_env("SNIFFER_VERBOSE", "1");
         } else if (strcmp(argv[i], "--quiet") == 0) {
             current_log_level_int = LOG_ERROR;
             set_env("SNIFFER_QUIET", "1");
@@ -248,7 +246,7 @@ int main(int argc, char **argv) {
                              "SNIFFER_QUEUE_BYTES",    "SNIFFER_SYN_THRESHOLD",
                              "SNIFFER_DHCP_THRESHOLD", "SNIFFER_RETENTION_DAYS"};
     const long minima[] = {68, 10, 0, 1000, 262144, 2, 2, 0},
-               maxima[] = {262144, 60000, 65535, 3600000, 1073741824, 64, 128, 36500};
+               maxima[] = {262144, 60000, 65535, 3600000, 1073741824, 256, 128, 36500};
     for (unsigned i = 0; i < sizeof(numeric) / sizeof(numeric[0]); i++) {
         const char *v = getenv(numeric[i]);
         if (v && parse_integer(v, minima[i], maxima[i], &value)) {
@@ -291,9 +289,10 @@ int main(int argc, char **argv) {
     }
     int rc = start_sniffer();
     api_stop();
-    if (db_required && !stats_db_healthy())
-        rc = 1;
     if (stats_cleanup())
+        rc = 1;
+    /* Only after cleanup: the final flush can be the first and only database write. */
+    if (db_required && !stats_db_healthy())
         rc = 1;
     security_cleanup();
     sniffer_cleanup();

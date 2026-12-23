@@ -20,7 +20,7 @@ static mutex_t control_cs;
 static int control_ready, dlt = DLT_EN10MB, offline, running;
 static char lifecycle[24] = "initializing", command[512];
 static int command_pending, command_result;
-static uint64_t last_packet, queue_bytes, queue_limit = 64 * 1024 * 1024;
+static uint64_t last_packet, kernel_drops, queue_bytes, queue_limit = 64 * 1024 * 1024;
 static int queue_count;
 #ifndef _WIN32
 static volatile sig_atomic_t signal_stop;
@@ -29,6 +29,10 @@ static struct sigaction old_int, old_term;
 static BOOL WINAPI console_handler(DWORD event) {
     if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT || event == CTRL_CLOSE_EVENT) {
         flag_set(&stop_flag, 1);
+        log_wait_when_full(0);
+        /* Windows kills the process when this returns; give main time to save and exit. */
+        if (event == CTRL_CLOSE_EVENT)
+            Sleep(4500);
         return TRUE;
     }
     return FALSE;
@@ -105,9 +109,10 @@ int sniffer_health_json(char *out, int size) {
     mutex_lock(&control_cs);
     int n = snprintf(out, (size_t)size,
                      "{\"state\":\"%s\",\"running\":%s,\"offline\":%s,\"last_packet_monotonic_ms\":"
-                     "%llu,\"queue_packets\":%d,\"queue_bytes\":%llu}",
+                     "%llu,\"queue_packets\":%d,\"queue_bytes\":%llu,\"kernel_drops\":%llu}",
                      lifecycle, running ? "true" : "false", offline ? "true" : "false",
-                     (unsigned long long)last_packet, queue_count, (unsigned long long)queue_bytes);
+                     (unsigned long long)last_packet, queue_count, (unsigned long long)queue_bytes,
+                     (unsigned long long)kernel_drops);
     mutex_unlock(&control_cs);
     return n;
 }
@@ -148,6 +153,7 @@ static void service_command(pcap_t *h) {
 static void signal_handler(int sig) {
     (void)sig;
     signal_stop = 1;
+    log_wait_when_full(0);
 }
 #endif
 static int enqueue(const struct pcap_pkthdr *h, const unsigned char *data) {
@@ -404,6 +410,7 @@ int start_sniffer(void) {
         return 1;
     char err[PCAP_ERRBUF_SIZE] = {0};
     pcap_t *h = open_capture(err);
+    fflush(stdout); /* else exit blocks on this text when a reader has stalled */
     if (!h) {
         LOG_ERROR_MSG("Capture open failed: %s\n", err);
         state("failed", 0);
@@ -438,6 +445,7 @@ int start_sniffer(void) {
     queue_limit = (uint64_t)limit;
     mutex_init(&queue_cs);
     queue_shutdown = 0;
+    kernel_drops = 0;
     head = tail = NULL;
     queue_count = 0;
     queue_bytes = 0;
@@ -486,8 +494,20 @@ int start_sniffer(void) {
 #endif
     state("running", 1);
     LOG_INFO_SIMPLE("Capture started (DLT=%d, offline=%d)\n", dlt, offline);
+    if (offline)
+        log_wait_when_full(1);
+    uint64_t stats_at = 0;
     while (!stopped()) {
         service_command(h);
+        struct pcap_stat dropped;
+        if (!offline && monotonic_ms() - stats_at >= 1000) {
+            stats_at = monotonic_ms();
+            if (!pcap_stats(h, &dropped)) {
+                mutex_lock(&control_cs);
+                kernel_drops = dropped.ps_drop;
+                mutex_unlock(&control_cs);
+            }
+        }
         struct pcap_pkthdr *header;
         const u_char *data;
         int n = pcap_next_ex(h, &header, &data);
@@ -518,7 +538,7 @@ int start_sniffer(void) {
 #ifdef _WIN32
     WaitForSingleObject(thread, INFINITE);
     CloseHandle(thread);
-    SetConsoleCtrlHandler(console_handler, FALSE);
+    /* The handler stays registered so Ctrl+C or a window close cannot cut the final save short. */
 #else
     pthread_join(thread, NULL);
     sigaction(SIGINT, &old_int, NULL);

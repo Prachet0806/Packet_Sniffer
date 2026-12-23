@@ -16,9 +16,7 @@ void security_alert(const char *type, const char *src, const char *dst, const ch
 // TCP SYN-scan hook: call after TCP validation. flags = TCP flags byte.
 void security_tcp_syn(const char *src_ip, const char *dst_ip, uint16_t sport, uint16_t dport,
                       unsigned char flags);
-// DNS hooks: call with full tuple before parse_dns() drops it.
-void security_dns_query(const char *src_ip, const char *dst_ip, const unsigned char *data,
-                        int size);
+// DNS hook: called per question name.
 void security_dns_name(const char *src_ip, const char *qname, unsigned qtype, unsigned qdcount,
                        unsigned ancount);
 // ARP hook: op = ntohs(operation), sender/target printable strings.

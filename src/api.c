@@ -415,6 +415,12 @@ int api_start(void) {
     listener = socket(AF_INET, SOCK_STREAM, 0);
     if (listener == INVALID_FD)
         goto fail;
+#ifndef _WIN32
+    /* Closed API connections hold the port for a minute; without this a restart cannot bind.
+     * Not on Windows, where the option would let another process take a port in use. */
+    int reuse = 1;
+    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+#endif
     struct sockaddr_in a;
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;

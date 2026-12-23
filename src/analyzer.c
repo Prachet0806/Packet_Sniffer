@@ -30,8 +30,6 @@ void analyze_packet(const struct pcap_pkthdr *header, const u_char *pkt_data) {
     if (!quiet && current_log_level >= LOG_DEBUG) {
         LOG_DEBUG_SIMPLE("\n[+] Packet #%llu: caplen %d bytes (wire %d bytes, DLT=%d)\n",
                          packet_count, caplen, header->len, sniffer_datalink());
-    } else if (!quiet && packet_count % 1000 == 0) {
-        LOG_DEBUG_SIMPLE("[*] Processed %llu packets...\n", packet_count);
     }
     if (caplen <= 0)
         return;
@@ -45,6 +43,7 @@ void analyze_packet(const struct pcap_pkthdr *header, const u_char *pkt_data) {
     case DLT_LOOP: {
         // BSD loopback: 4-byte AF family prefix
         if (caplen < 4) {
+            stats_note("truncated");
             LOG_DEBUG_SIMPLE("Loopback: truncated\n");
             break;
         }
@@ -66,6 +65,7 @@ void analyze_packet(const struct pcap_pkthdr *header, const u_char *pkt_data) {
     case DLT_LINUX_SLL:
         // SLL: 16-byte header (Linux cooked capture)
         if (caplen < 16) {
+            stats_note("truncated");
             LOG_DEBUG_SIMPLE("SLL: truncated\n");
             break;
         }
@@ -79,8 +79,10 @@ void analyze_packet(const struct pcap_pkthdr *header, const u_char *pkt_data) {
                 parse_ipv6(pl, pln);
             else if (proto == 0x0806)
                 parse_arp(pl, pln);
-            else
+            else {
+                stats_note("unsupported");
                 LOG_DEBUG_SIMPLE("SLL: unsupported proto 0x%04X\n", proto);
+            }
         }
         break;
     case 276: { /* DLT_LINUX_SLL2 */

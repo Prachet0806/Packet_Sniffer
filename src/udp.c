@@ -47,7 +47,6 @@ void parse_udp(const u_char *data, int size, const char *src_ip, const char *dst
         int payload_size = ulen - (int)sizeof(udp_header_t);
         if (payload_size > 0) {
             security_set_peer(src_ip, dst_ip);
-            security_dns_query(src_ip, dst_ip, payload, payload_size);
             parse_dns(payload, payload_size);
         }
     }

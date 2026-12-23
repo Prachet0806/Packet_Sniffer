@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory(prefix='sniffer-live-') as temp:
         assert request('/filter',body)[0]==403
         assert request('/filter',body,'controller')[0]==200
         assert request('/filter',b'{"bpf":"tcp and ("}','controller')[0]==400
-        assert request('/health')[1]['capture']['running']
+        health=request('/health')[1]['capture'];assert health['running'] and health['kernel_drops']>=0
         assert request('/filter',b'{"bpf":"udp and port 49001"}','controller')[0]==200
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as udp:udp.sendto(b'test-recording',('127.0.0.1',49001))
         deadline=time.monotonic()+3

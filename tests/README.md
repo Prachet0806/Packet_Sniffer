@@ -10,6 +10,8 @@ ctest --test-dir build -C Release --output-on-failure
 
 It checks capture totals for every PCAP, genuine SLL2 and the preserved invalid fixture, JSON round trips/uint64 boundaries, TLS truncation, malformed protocol lengths, distinct-target heuristics, network-scoped ARP, TCP out-of-order/retransmission behavior, quiet/CLI precedence, HTTP fragmentation/authentication/header parsing, stalled clients, occupied API ports, and shutdown.
 
+`replay_cases.py` replays synthetic captures through the sniffer; each case reproduces one past parser, detector or logging bug.
+
 PostgreSQL integration must use a disposable database. The script creates test tables/functions and a slow-insert trigger:
 
 ```sh

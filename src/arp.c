@@ -39,10 +39,12 @@ void parse_arp(const u_char *data, int size) {
 
     // Validate packet
     if (ntohs(arp.hardware_type) != 1) {
+        stats_note("unsupported");
         LOG_DEBUG_SIMPLE("ARP: Unsupported hardware type %u\n", ntohs(arp.hardware_type));
         return;
     }
     if (ntohs(arp.protocol_type) != 0x0800) {
+        stats_note("unsupported");
         LOG_DEBUG_SIMPLE("ARP: Unsupported protocol type 0x%04X\n", ntohs(arp.protocol_type));
         return;
     }

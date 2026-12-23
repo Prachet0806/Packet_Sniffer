@@ -78,7 +78,7 @@
       },
       "targets": [
         {
-          "rawSql": "SELECT time, sensor_id, type, confidence, src, dst, detail FROM alerts_v2 WHERE $__timeFilter(time) ORDER BY time DESC LIMIT 50",
+          "rawSql": "SELECT time, sensor_id, type, confidence, src, dst, detail FROM alerts_v2 WHERE $__timeFilter(time) AND sensor_id IN (${sensor:sqlstring}) ORDER BY time DESC LIMIT 50",
           "format": "table"
         }
       ],

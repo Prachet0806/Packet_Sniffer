@@ -95,6 +95,7 @@ static void parse_dhcp_options(const u_char *options, int options_len, uint8_t *
 
         // Check if we have enough space for length byte
         if (offset + 1 >= options_len) {
+            stats_note("truncated");
             LOG_WARN_SIMPLE("DHCP: Truncated option at offset %d\n", offset);
             break;
         }
@@ -103,6 +104,7 @@ static void parse_dhcp_options(const u_char *options, int options_len, uint8_t *
 
         // Validate option length
         if (offset + 2 + len > options_len) {
+            stats_note("malformed");
             LOG_WARN_SIMPLE("DHCP: Invalid option length %d at offset %d\n", len, offset);
             break;
         }
@@ -186,6 +188,7 @@ void parse_dhcp(const u_char *data, int size, const char *src_ip, const char *ds
                 unsigned short src_port, unsigned short dst_port) {
     // Validate minimum size
     if (size < (int)sizeof(dhcp_header_t)) {
+        stats_note("truncated");
         LOG_WARN_SIMPLE("DHCP: Truncated header (size: %d, need: %zu)\n", size,
                         sizeof(dhcp_header_t));
         return;
@@ -198,6 +201,7 @@ void parse_dhcp(const u_char *data, int size, const char *src_ip, const char *ds
     // Verify magic cookie
     uint32_t magic = ntohl(dhcp.magic);
     if (magic != DHCP_MAGIC_COOKIE) {
+        stats_note("unsupported");
         LOG_DEBUG_SIMPLE("DHCP: Invalid magic cookie 0x%08X (expected 0x%08X)\n", magic,
                          DHCP_MAGIC_COOKIE);
         return;
@@ -205,10 +209,12 @@ void parse_dhcp(const u_char *data, int size, const char *src_ip, const char *ds
 
     // Validate header fields before trusting them
     if (dhcp.op != 1 && dhcp.op != 2) {
+        stats_note("malformed");
         LOG_DEBUG_SIMPLE("DHCP: Bad op %u\n", dhcp.op);
         return;
     }
     if (dhcp.hlen > 16) {
+        stats_note("malformed");
         LOG_DEBUG_SIMPLE("DHCP: Bad hlen %u\n", dhcp.hlen);
         return;
     }
@@ -358,6 +364,7 @@ static const char *dhcpv6_msg_name(uint8_t t) {
 void parse_dhcpv6(const u_char *data, int size, const char *src_ip, const char *dst_ip,
                   unsigned short src_port, unsigned short dst_port) {
     if (size < 4) {
+        stats_note("truncated");
         LOG_WARN_SIMPLE("DHCPv6: Truncated (%d bytes)\n", size);
         return;
     }

@@ -34,7 +34,13 @@ with tempfile.TemporaryDirectory(prefix='sniffer-pg-') as tmp:
     sql(f'CREATE ROLE {role}; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT ON sniffer_schema,protocol_stats_v2,alerts_v2 TO {role}; GRANT INSERT ON protocol_stats_v2,alerts_v2 TO {role};')
     try:
         d=tmp/'restricted';d.mkdir()
-        run([sniffer,'--no-env','--quiet','--db-required','--read',str(root/'tests/pcaps/empty.pcap')],d,{'DATABASE_URL':conninfo+f" options='-c role={role}'"});checks+=1
+        limited={'DATABASE_URL':conninfo+f" options='-c role={role}'"}
+        run([sniffer,'--no-env','--quiet','--db-required','--read',str(root/'tests/pcaps/empty.pcap')],d,limited);checks+=1
+        # The only write of a short replay is its final flush; its failure must reach the exit code.
+        sql(f'REVOKE INSERT ON protocol_stats_v2 FROM {role};')
+        d=tmp/'no-insert';d.mkdir();e=env.copy();e.update(SNIFFER_STATE_DIR=str(d),SNIFFER_SENSOR_ID=sensor,**limited)
+        p=subprocess.run([sniffer,'--no-env','--quiet','--db-required','--read',str(root/'tests/pcaps/empty.pcap')],cwd=d,env=e,capture_output=True,text=True,timeout=15)
+        assert p.returncode!=0,(p.stdout,p.stderr);checks+=1
     finally:
         sql(f'DROP OWNED BY {role}; DROP ROLE {role};')
     sql(f'CREATE SCHEMA {schema}; CREATE TABLE {schema}.protocol_stats_v2 (LIKE public.protocol_stats_v2 INCLUDING ALL); ALTER TABLE {schema}.protocol_stats_v2 DROP COLUMN dhcp_bytes; CREATE TABLE {schema}.alerts_v2 (LIKE public.alerts_v2 INCLUDING ALL); CREATE TABLE {schema}.sniffer_schema (LIKE public.sniffer_schema INCLUDING ALL); INSERT INTO {schema}.sniffer_schema(version) VALUES(2);')
@@ -49,7 +55,12 @@ with tempfile.TemporaryDirectory(prefix='sniffer-pg-') as tmp:
     expect_total(250001,d);checks+=1
     state=json.loads((d/'stats.json').read_text());assert state['total_packets']==250000 and state['ack_total_packets']==250000
     assert not (d/'pending-stats.json').exists();assert sql("SELECT COUNT(*) FROM alerts_v2 WHERE type='integration' AND sensor_id='integration-current'")=='1';checks+=3
-    run([stress],d);expect_total(500001,d);checks+=1
+    # Rows that expire while the process runs are deleted too, not only those found at startup.
+    sql("INSERT INTO alerts_v2(event_id,sensor_id,session_id,time,type,src,dst,detail) SELECT 'expiring-integration-current','integration-current','x',NOW()-INTERVAL '1 day'+INTERVAL '1 second','retention','','',''")
+    run([stress],d,{'SNIFFER_RETENTION_DAYS':'1'})
+    assert sql("SELECT COUNT(*) FROM alerts_v2 WHERE type='retention' AND sensor_id='integration-current'")=='0';checks+=1
+    # Retention also expired the 2023-dated replay row and its packet.
+    expect_total(500000,d);checks+=1
     sql('DROP TRIGGER delay_insert ON protocol_stats_v2; DROP FUNCTION slow_insert();')
     # Failed delivery must leave a journal. Recovery must deliver it once under its stable event ID.
     d=tmp/'outage';d.mkdir();bad=re.sub(r'port=(\d+)',lambda m:'port='+str(int(m[1])+1),conninfo);run([stress],d,{'PACKET_TEST_CONNINFO':bad})
@@ -62,6 +73,8 @@ with tempfile.TemporaryDirectory(prefix='sniffer-pg-') as tmp:
         p=subprocess.run([sniffer,'--no-env','--quiet','--read',str(root/'tests/pcaps/empty.pcap')],cwd=damaged,env=e,capture_output=True,text=True,timeout=10)
         assert p.returncode!=0 and json.loads((damaged/'pending-stats.json').read_text())==journal;checks+=1
     run([sniffer,'--no-env','--quiet','--read',str(root/'tests/pcaps/empty.pcap')],d)
-    expect_total(750001,d);checks+=1
+    expect_total(750000,d);checks+=1
+    # No live interval may start before its own session (session ids begin with their start time).
+    assert sql("SELECT COUNT(*) FROM protocol_stats_v2 WHERE sensor_id='integration-current' AND EXTRACT(EPOCH FROM interval_start)*1000000 < split_part(session_id,'-',1)::numeric-1000")=='0';checks+=1
     assert not (d/'pending-stats.json').exists();checks+=1
 print('POSTGRES_INTEGRATION_OK',checks,'checks')

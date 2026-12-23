@@ -138,18 +138,22 @@ int db_ensure_schema(void) {
     }
     return schema_ready() ? 0 : -1;
 }
+/* One bounded batch per call, so a large backlog cannot outlast the query deadline. */
 int db_retention(const char *sensor, long days) {
     if (!days)
         return 0;
     char d[32];
     snprintf(d, sizeof(d), "%ld", days);
     const char *args[] = {sensor, d};
-    if (query("DELETE FROM protocol_stats_v2 WHERE sensor_id=$1 AND interval_end < "
-              "NOW()-($2::integer * INTERVAL '1 day')",
+    /* interval_start is redundant with interval_end but indexed. */
+    if (query("DELETE FROM protocol_stats_v2 WHERE event_id IN (SELECT event_id FROM "
+              "protocol_stats_v2 WHERE sensor_id=$1 AND interval_start < NOW()-($2::integer * "
+              "INTERVAL '1 day') AND interval_end < NOW()-($2::integer * INTERVAL '1 day') "
+              "LIMIT 5000)",
               2, args))
         return -1;
-    return query("DELETE FROM alerts_v2 WHERE sensor_id=$1 AND time < NOW()-($2::integer * "
-                 "INTERVAL '1 day')",
+    return query("DELETE FROM alerts_v2 WHERE event_id IN (SELECT event_id FROM alerts_v2 WHERE "
+                 "sensor_id=$1 AND time < NOW()-($2::integer * INTERVAL '1 day') LIMIT 5000)",
                  2, args);
 }
 int db_write_stats(const char *event, const char *sensor, const char *session, int64_t begin,

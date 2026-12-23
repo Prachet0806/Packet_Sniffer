@@ -26,7 +26,7 @@ typedef struct {
     uint32_t net;
     int64_t start, last;
     int count, alerted;
-    Destination seen[64];
+    Destination seen[256];
 } Syn;
 static Syn syns[TABLE];
 typedef struct {
@@ -41,6 +41,12 @@ typedef struct {
     int64_t time;
 } Discover;
 static Discover discoveries[128];
+typedef struct {
+    char ip[64];
+    uint32_t net;
+    int64_t last;
+} DnsAlert;
+static DnsAlert dns_alerts[TABLE];
 static int disc_next;
 static int64_t disc_alert;
 void security_init(void) {
@@ -52,6 +58,7 @@ void security_init(void) {
     memset(syns, 0, sizeof(syns));
     memset(arps, 0, sizeof(arps));
     memset(discoveries, 0, sizeof(discoveries));
+    memset(dns_alerts, 0, sizeof(dns_alerts));
     disc_next = 0;
     disc_alert = 0;
 }
@@ -77,11 +84,13 @@ static void timestamp(char *b, size_t n) {
     time_t t = packet_us ? (time_t)(packet_us / 1000000) : time(NULL);
     struct tm v;
 #ifdef _WIN32
-    gmtime_s(&v, &t);
+    int bad = gmtime_s(&v, &t) != 0;
 #else
-    gmtime_r(&t, &v);
+    int bad = !gmtime_r(&t, &v);
 #endif
-    strftime(b, n, "%Y-%m-%dT%H:%M:%SZ", &v);
+    /* Capture files can carry times the platform cannot convert. */
+    if (bad || !strftime(b, n, "%Y-%m-%dT%H:%M:%SZ", &v))
+        snprintf(b, n, "1970-01-01T00:00:00Z");
 }
 void security_alert(const char *type, const char *src, const char *dst, const char *detail) {
     if (!initialized)
@@ -179,26 +188,20 @@ void security_tcp_syn(const char *src, const char *dst, uint16_t sp, uint16_t dp
     for (int i = 0; i < entry->count; i++)
         if (entry->seen[i].port == dp && !strcmp(entry->seen[i].dst, dst))
             return;
-    if (entry->count < 64) {
+    if (entry->count < 256) {
         Destination *d = &entry->seen[entry->count++];
         d->port = dp;
         snprintf(d->dst, sizeof(d->dst), "%s", dst);
     }
     long threshold;
-    if (env_integer("SNIFFER_SYN_THRESHOLD", 20, 2, 64, &threshold))
-        threshold = 20;
+    if (env_integer("SNIFFER_SYN_THRESHOLD", 100, 2, 256, &threshold))
+        threshold = 100;
     if (entry->count >= threshold && !entry->alerted) {
         entry->alerted = 1;
         char d[96];
         snprintf(d, sizeof(d), "%d distinct destination/port pairs within 60s", entry->count);
         security_alert("syn-scan", src, dst, d);
     }
-}
-void security_dns_query(const char *src, const char *dst, const unsigned char *data, int size) {
-    (void)src;
-    (void)dst;
-    (void)data;
-    (void)size; /* Size alone is not attack evidence (EDNS and TCP permit large messages). */
 }
 void security_dns_name(const char *src, const char *name, unsigned type, unsigned questions,
                        unsigned answers) {
@@ -232,6 +235,23 @@ void security_dns_name(const char *src, const char *name, unsigned type, unsigne
             entropy -= p * log(p) / log(2.0);
         }
     if ((max >= 40 && entropy > 3.8) || questions > 32) {
+        /* One alert per source per minute, or a tunnel fills the queue and hides other alerts. */
+        const char *ip = src ? src : "";
+        DnsAlert *slot = &dns_alerts[0];
+        for (int i = 0; i < TABLE; i++) {
+            DnsAlert *a = &dns_alerts[i];
+            if (a->ip[0] && a->net == network && !strcmp(a->ip, ip)) {
+                if (packet_us >= a->last && packet_us - a->last < 60000000)
+                    return;
+                slot = a;
+                break;
+            }
+            if (!a->ip[0] || a->last < slot->last)
+                slot = a;
+        }
+        snprintf(slot->ip, sizeof(slot->ip), "%s", ip);
+        slot->net = network;
+        slot->last = packet_us;
         char d[96];
         snprintf(d, sizeof(d), "label length=%zu entropy=%.2f questions=%u", max, entropy,
                  questions);
@@ -259,7 +279,7 @@ void security_arp(unsigned op, const char *ip, const char *mac, const char *targ
         entry->net = network;
     }
     if (entry->mac[0] && now >= entry->last && now - entry->last < 300000000 &&
-        strcmp(entry->mac, mac) && op == 2) {
+        strcmp(entry->mac, mac)) {
         char d[128];
         snprintf(d, sizeof(d), "mapping conflict %s -> %s (network=%u)", entry->mac, mac, network);
         security_alert("arp-conflict", ip, target, d);

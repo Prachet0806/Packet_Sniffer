@@ -49,14 +49,6 @@ typedef struct {
 #define DNS_FLAG_AD 0x0020 // Authentic Data
 #define DNS_FLAG_CD 0x0010 // Checking Disabled
 
-// DNS response codes
-#define DNS_RCODE_NO_ERROR 0
-#define DNS_RCODE_FORMAT_ERR 1
-#define DNS_RCODE_SERVER_FAIL 2
-#define DNS_RCODE_NAME_ERR 3
-#define DNS_RCODE_NOT_IMPL 4
-#define DNS_RCODE_REFUSED 5
-
 // API
 void parse_dns(const u_char *data, int size);
 

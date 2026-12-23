@@ -31,7 +31,9 @@ extern pthread_mutex_t log_cs;
 #endif
 void log_init(void);
 void log_cleanup(void);
-uint64_t log_dropped(void);
+// When set, a full queue makes callers wait instead of dropping lines (file replay).
+// Async-signal-safe.
+void log_wait_when_full(int wait);
 
 // Replace non-printable bytes (incl. ESC) with '.' — packet data must never
 // reach the terminal raw (ANSI-escape injection).
@@ -79,15 +81,6 @@ void log_emit_stderr(const char *msg);
     } while (0)
 
 // Simpler versions without level prefix (for backward compatibility)
-#define LOG_ERROR_SIMPLE(...)                                                                      \
-    do {                                                                                           \
-        if (LOG_ERROR <= current_log_level_int) {                                                  \
-            char _lb[1024];                                                                        \
-            snprintf(_lb, sizeof(_lb), __VA_ARGS__);                                               \
-            log_emit_stderr(_lb);                                                                  \
-        }                                                                                          \
-    } while (0)
-
 #define LOG_WARN_SIMPLE(...)                                                                       \
     do {                                                                                           \
         if (LOG_WARN <= current_log_level_int) {                                                   \
