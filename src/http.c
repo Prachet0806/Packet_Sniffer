@@ -33,17 +33,19 @@ static const u_char *memmem_nocase(const u_char *hay, int haylen, const char *ne
     return NULL;
 }
 
+int is_http(const u_char *data, int size) {
+    static const char *const starts[] = {"HTTP/", "GET ",    "POST ",    "HEAD ",
+                                         "PUT ",  "DELETE ", "OPTIONS ", "PATCH "};
+    for (size_t i = 0; i < sizeof(starts) / sizeof(*starts); i++)
+        if (size >= (int)strlen(starts[i]) && !memcmp(data, starts[i], strlen(starts[i])))
+            return 1;
+    return 0;
+}
+
 void parse_http(const u_char *data, int size, const char *src_ip, const char *dst_ip,
                 unsigned short src_port, unsigned short dst_port) {
 
-    if (size <= 0)
-        return;
-
-    if (size < 4 ||
-        !(memcmp(data, "HTTP/", size >= 5 ? 5 : 4) == 0 || memcmp(data, "GET ", 4) == 0 ||
-          memcmp(data, "POST", 4) == 0 || memcmp(data, "HEAD", 4) == 0 ||
-          memcmp(data, "PUT ", 4) == 0 || memcmp(data, "DELE", 4) == 0 ||
-          memcmp(data, "OPTI", 4) == 0 || memcmp(data, "PATC", 4) == 0))
+    if (!is_http(data, size))
         return;
     // Increment HTTP stats (with byte length)
     stats_increment("HTTP", (uint32_t)(size > 0 ? size : 0));

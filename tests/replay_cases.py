@@ -52,6 +52,20 @@ with tempfile.TemporaryDirectory(prefix='sniffer-replay-') as temp:
     expect('reply after big body',pick(reply(big,*[b'x'*1400]*1000,ok),'http','unsupported','incomplete'),(1,1,0))
     expect('reply after big body, same segment',reply(big,*[b'x'*1400]*999,b'x'*1400+ok)['http'],1)
     expect('reply after HEAD',reply(big,ok,ok)['http'],2)
+    def talk(*turns,port=80):
+        packets,seq=[seg(A,B,5000,port,99,SYN),seg(B,A,port,5000,99,SYN)],{A:100,B:100}
+        for who,p in turns:
+            packets.append(seg(*((A,B,5000,port) if who==A else (B,A,port,5000)),seq[who],ACK,p));seq[who]+=len(p)
+        return replay(packets)[1]
+    head=b'HEAD / HTTP/1.1\r\n\r\n';sized=b'HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n'
+    expect('single HEAD',talk((A,head),(B,sized))['http'],2)
+    expect('HEAD between GETs',pick(talk((A,get),(B,ok),(A,head),(B,b'HTTP/1.1 103 Early Hints\r\n\r\n'),(B,sized),(A,get),(B,ok)),'http','unsupported'),(7,0))
+    expect('GET after HEAD keeps its body',talk((A,head),(B,sized),(A,get),(B,sized),(B,b'HTTP/'*100),(A,get),(B,ok))['http'],6)
+    expect('PUT on another port',talk((A,b'PUT / HTTP/1.1\r\nContent-Length: 0\r\n\r\n'),(B,ok),port=9999)['http'],2)
+    # Merged segments of up to 64 KiB must fit beside an unfinished record.
+    stream=(b'\x17\3\3\x40\0'+b'x'*16384)*16
+    s=replay([seg(A,B,5000,443,99,SYN)]+[seg(A,B,5000,443,100+i,ACK,stream[i:i+65160]) for i in range(0,len(stream),65160)])[1]
+    expect('64 KiB segments',pick(s,'https','incomplete'),(16,0))
     # Nothing unreadable may go uncounted.
     expect('sll rejects',pick(replay([b'\0'*14+b'\x99\x99'+b'\0'*20,b'\0'*10],113)[1],'unsupported','truncated'),(1,1))
     s=replay([eth(b'x'*40,0x8864),eth(ip(A,B,132,b'x'*20)),eth(ip(A,B,17,udp(68,67,b'x'*50)))])[1]

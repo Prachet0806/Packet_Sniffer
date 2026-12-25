@@ -20,6 +20,7 @@ typedef struct {
     char src[64], dst[64];
     uint16_t sport, dport;
     uint32_t next, context, syn_seq, body;
+    uint32_t turns, head; /* requests or final replies seen; turn that answers a HEAD */
     int64_t last;
     unsigned char *data, *present, *handshake;
     size_t hslen;
@@ -83,6 +84,16 @@ static int http_length(const unsigned char *p, int header) {
         return -1;
     return header + content;
 }
+/* Only the request shows that a reply's Content-Length describes a body that is not sent.
+ * shortcut: remembers one HEAD per connection, use a queue if clients pipeline several. */
+static void expect_head_reply(const Flow *f) {
+    for (int i = 0; i < FLOWS; i++) {
+        Flow *r = &flows[i];
+        if (r->saw_syn && f->saw_syn && r->context == f->context && r->sport == f->dport &&
+            r->dport == f->sport && !strcmp(r->src, f->dst) && !strcmp(r->dst, f->src))
+            r->head = f->turns;
+    }
+}
 static int messages(Flow *f, int n) {
     int used = 0;
     while (used < n) {
@@ -98,8 +109,7 @@ static int messages(Flow *f, int n) {
                 f->kind = 3;
             else if (remain >= 5 && p[0] >= 20 && p[0] <= 24 && p[1] == 3)
                 f->kind = 2;
-            else if (remain >= 5 &&
-                     (!memcmp(p, "GET ", 4) || !memcmp(p, "POST ", 5) || !memcmp(p, "HTTP/", 5)))
+            else if (is_http(p, remain))
                 f->kind = 3;
             else {
                 if (remain >= 16)
@@ -171,9 +181,15 @@ static int messages(Flow *f, int n) {
                 f->scanned = remain;
                 break;
             }
-            length = http_length(p, header);
+            int reply = !memcmp(p, "HTTP/", 5), interim = reply && header >= 12 && p[9] == '1';
+            length = reply && !interim && f->turns + 1 == f->head ? header : http_length(p, header);
             if (length < 0)
                 return -1;
+            if (length > remain && length <= WINDOW)
+                break;
+            f->turns += !interim;
+            if (!memcmp(p, "HEAD ", 5))
+                expect_head_reply(f);
             if (length > WINDOW) {
                 /* Too large to buffer: resume at the message that follows the body. */
                 stats_note("unsupported");
@@ -182,8 +198,6 @@ static int messages(Flow *f, int n) {
                 f->scanned = 0;
                 return used + length;
             }
-            if (length > remain)
-                break;
             parse_http(p, length, f->src, f->dst, f->sport, f->dport);
         }
         used += length;
@@ -256,6 +270,7 @@ void stream_feed(const unsigned char *p, int n, const char *src, const char *dst
     }
     f->last = now;
     seq += ((flags & 2) ? 1 : 0);
+    uint32_t seq_end = seq + (uint32_t)n;
     int32_t offset = (int32_t)(seq - f->next);
     if (f->skipping && seq == f->body && n >= 5 && !memcmp(p, "HTTP/", 5)) {
         /* The skipped body was never sent (reply to HEAD); this is the next message. */
@@ -276,6 +291,14 @@ void stream_feed(const unsigned char *p, int n, const char *src, const char *dst
         p += skip;
         n -= (int)skip;
         offset = 0;
+    }
+    if (offset <= f->ready && offset < WINDOW && offset + n > WINDOW) {
+        /* Merged segments reach 64 KiB: consume what fits first to make room for the rest. */
+        int head = WINDOW - offset;
+        stream_feed(p, head, src, dst, sp, dp, f->next + (uint32_t)offset, flags & ~3u);
+        stream_feed(p + head, n - head, src, dst, sp, dp, seq_end - (uint32_t)(n - head),
+                    flags & ~2u);
+        return;
     }
     if ((uint32_t)offset + (uint32_t)n > WINDOW) {
         stats_note("incomplete");

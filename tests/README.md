@@ -12,6 +12,12 @@ It checks capture totals for every PCAP, genuine SLL2 and the preserved invalid 
 
 `replay_cases.py` replays synthetic captures through the sniffer; each case reproduces one past parser, detector or logging bug.
 
+`compare_tshark.py` checks the counts against Wireshark's tshark on real captures (run by hand, not in CTest). It accepts only the gaps the README documents and exits 1 on any other difference. Captures cut short by a snap length are out of scope:
+
+```sh
+python tests/compare_tshark.py build/sniffer tshark capture.pcap [more.pcap ...]
+```
+
 PostgreSQL integration must use a disposable database. The script creates test tables/functions and a slow-insert trigger:
 
 ```sh
